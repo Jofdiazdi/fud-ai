@@ -9,6 +9,8 @@ use crate::models::{self, Shared};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Key,
+    /// The person signs in and uses a plan they pay for already. There is no key.
+    Plan,
     Local,
     Custom,
 }
@@ -17,6 +19,8 @@ pub enum Kind {
 pub enum Format {
     Gemini,
     OpenAi,
+    /// OpenAI's Responses with a ChatGPT plan.
+    ChatGpt,
     Anthropic,
     /// Only turns speech into text.
     Speech,
@@ -196,7 +200,21 @@ struct Extra {
     address_hint: &'static str,
 }
 
-const EXTRA: [Extra; 47] = [
+const EXTRA: [Extra; 48] = [
+    Extra {
+        row: row(
+            crate::chatgpt::ID,
+            "",
+            "ChatGPT",
+            "",
+            &[],
+            "Counts towards the limits of your own ChatGPT plan.",
+        ),
+        kind: Kind::Plan,
+        format: Format::ChatGpt,
+        base_url: "https://api.openai.com/v1",
+        address_hint: "",
+    },
     key(
         "vercel",
         "Vercel AI Gateway",
@@ -1022,7 +1040,12 @@ pub fn read_models(provider: &Provider, body: &Value) -> Vec<Value> {
 
 fn read_model(provider: &Provider, model: &Value) -> Option<Value> {
     let text = |key: &str| model[key].as_str().filter(|text| !text.is_empty());
+    // Of a ChatGPT plan, only some are meant to be chosen.
+    if provider.kind == Kind::Plan && model["visibility"].as_str().is_some_and(|at| at != "list") {
+        return None;
+    }
     let id = text("id")
+        .or_else(|| text("slug"))
         .or_else(|| text("key"))
         .or_else(|| text("model"))
         .or_else(|| text("name"))?;

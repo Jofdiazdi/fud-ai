@@ -1,12 +1,15 @@
 //! The person's own AI: a key, a server or a program on this computer. See CONTRACT.md.
 //!
-//! Besides the contract, `connect` takes `signIn: true` (OpenRouter: opens the browser and waits),
+//! Besides the contract, `connect` takes `signIn: true` (OpenRouter and ChatGPT: opens the browser and waits),
 //! `signIn: "start"` (returns the address to open), `signIn: "wait"`, and `code` for a code the
-//! person copied. `choose` also takes `context` and `referenceFoods`.
+//! person copied; for ChatGPT it is the whole address of the last page. `choose` also takes `context` and `referenceFoods`.
 mod assistant;
 mod backups;
 mod barcode;
 mod catalog;
+mod chatgpt;
+#[cfg(test)]
+mod chatgpt_tests;
 mod coach;
 mod config;
 mod engine;

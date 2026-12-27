@@ -82,10 +82,16 @@ pub async fn ai(context: &Context, action: args::Ai) -> Done {
             done(
                 context,
                 &answer,
-                t!(
-                    "{} is disconnected, and its key is deleted here.",
-                    text(&provider, "name")
-                ),
+                match answer["warning"].as_str() {
+                    Some(warning) => warning.to_owned(),
+                    None if provider["kind"] == "plan" => {
+                        t!("{} is disconnected.", text(&provider, "name"))
+                    }
+                    None => t!(
+                        "{} is disconnected, and its key is deleted here.",
+                        text(&provider, "name")
+                    ),
+                },
             )
         }
     }
@@ -149,6 +155,7 @@ async fn show(context: &Context, ai: &dyn Assistant) -> Done {
     let groups = [
         ("program", t!("Programs on this computer")),
         ("local", t!("Models on this computer")),
+        ("plan", t!("With your own plan")),
         ("key", t!("With a key")),
         ("custom", t!("Your own server")),
     ];
@@ -297,6 +304,10 @@ fn choose(all: &[Value]) -> Done<Value> {
         )));
     }
     let mut choices: Vec<&Value> = all.iter().filter(|provider| is_here(provider)).collect();
+    choices.extend(
+        all.iter()
+            .filter(|provider| !is_here(provider) && provider["kind"] == "plan"),
+    );
     choices.extend(all.iter().filter(|provider| {
         !is_here(provider) && provider["kind"] == "key" && provider["chat"] != false
     }));
@@ -307,6 +318,8 @@ fn choose(all: &[Value]) -> Done<Value> {
     for (number, provider) in choices.iter().enumerate() {
         let about = if is_here(provider) {
             text(provider, "status").to_owned()
+        } else if provider["kind"] == "plan" {
+            t!("Sign in with your browser, no key")
         } else if provider["free"] == true {
             t!("Needs a key, has a free plan")
         } else if provider["kind"] == "custom" {

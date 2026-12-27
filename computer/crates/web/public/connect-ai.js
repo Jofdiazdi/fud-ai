@@ -20,7 +20,7 @@ export const isNamed = (one, search) => `${one.name} ${one.id}`.toLowerCase().in
 export const FindAi = props => html`<${Field} label=${t("Find a service")} hideLabel type="search" placeholder=${t("Find a service")} autocomplete="off" spellcheck="false" ...${props} />`;
 
 export function ConnectAi({ onDone }) {
-  const [list, setList] = useState(null), [problem, setProblem] = useState(null), [chosen, setChosen] = useState(null), [key, setKey] = useState(""), [url, setUrl] = useState(""), [model, setModel] = useState(null), [busy, setBusy] = useState(null), [all, setAll] = useState(false), [search, setSearch] = useState("");
+  const [list, setList] = useState(null), [problem, setProblem] = useState(null), [chosen, setChosen] = useState(null), [key, setKey] = useState(""), [url, setUrl] = useState(""), [model, setModel] = useState(null), [busy, setBusy] = useState(null), [all, setAll] = useState(false), [search, setSearch] = useState(""), [page, setPage] = useState(null);
   const load = () => api.ai("providers").then(answer => { setList(listOf(answer, "providers")); setProblem(null); }, error => setProblem(error.message));
   useEffect(() => { load(); }, []);
   const connect = async (one, more = {}) => {
@@ -28,8 +28,23 @@ export function ConnectAi({ onDone }) {
     try { await api.ai("connect", { provider: one.id, model: more.model || one.defaultModel || undefined, ...more }); toast(t("{name} is connected", { name: one.name })); onDone?.(one); } catch (error) { setProblem(error.message); }
     setBusy(null);
   };
-  const open = one => { setChosen(one); setKey(""); setUrl(one.baseUrl || ""); setModel(one.defaultModel || one.models?.[0]?.id || ""); setProblem(null); };
+  const open = one => { setChosen(one); setKey(""); setPage(null); setUrl(one.baseUrl || ""); setModel(one.defaultModel || one.models?.[0]?.id || ""); setProblem(null); };
+  // The person says yes on the service's own page, and this waits for it.
+  const signIn = async one => {
+    setProblem(null);
+    try {
+      const { signIn: opened } = await api.ai("connect", { provider: one.id, signIn: "start" });
+      setPage(opened.url); window.open(opened.url, "_blank", "noopener");
+      await connect(one, { signIn: "wait" });
+    } catch (error) { setProblem(error.message); }
+    setPage(null);
+  };
   if (!list) return problem ? html`<${Notice} kind="bad" action=${html`<${Button} kind="plain" small onClick=${load}>${t("Try again")}<//>`}>${problem}<//>` : html`<${Skeleton} lines=${5} />`;
+  if (chosen?.kind === "plan") return html`<div class="stack-l"><div class="line"><${IconButton} icon="chevron-left" kind="round" label=${t("Back")} onClick=${() => setChosen(null)} /><h3>${chosen.name}</h3></div>
+      <p class="muted">${chosen.note} ${t("Your sign-in is kept on this computer only.")}</p>
+      ${page && html`<p>${t("Say yes on the page that opened, then come back here.")} <a href=${page} target="_blank" rel="noreferrer">${t("Open it again")}</a></p>`}
+      ${problem && html`<${Notice} kind="bad">${problem}<//>`}
+      <${Button} busy=${!!busy} onClick=${() => signIn(chosen)}>${busy ? t("Waiting") : t("Continue with {name}", { name: chosen.name })}<//></div>`;
   if (chosen) {
     const custom = chosen.kind === "custom", needs = chosen.needsKey;
     const send = event => { event.preventDefault(); connect(chosen, { key: key.trim() || undefined, baseUrl: url.trim() || undefined, model: model?.trim?.() || undefined }); };
@@ -43,7 +58,7 @@ export function ConnectAi({ onDone }) {
       <${Button} type="submit" busy=${!!busy} disabled=${(needs && !key.trim()) || (custom && !url.trim())}>${busy ? t("Trying it") : t("Connect")}<//></form>`;
   }
   const here = list.filter(one => one.ready && one.kind !== "key" && one.kind !== "custom"), saved = list.filter(one => one.ready && one.kind === "key");
-  const free = list.filter(one => !one.ready && one.kind === "key" && one.free), rest = list.filter(one => !one.ready && !free.includes(one)).concat(list.filter(one => one.ready && one.kind === "custom"));
+  const free = list.filter(one => !one.ready && one.kind === "key" && one.free), plans = list.filter(one => !one.ready && one.kind === "plan"), rest = list.filter(one => !one.ready && !free.includes(one) && !plans.includes(one)).concat(list.filter(one => one.ready && one.kind === "custom"));
   const row = one => {
     const off = one.kind === "program" && !one.ready;
     return html`<${Row} key=${one.id} thumb=${html`<${AiLogo} id=${one.id} icon=${iconOf(one)} color=${one.ready ? "food" : "muted"} />`} title=${one.name} subtitle=${[one.status, one.note].filter(Boolean).join(". ")} onClick=${off ? undefined : () => (one.ready && one.kind !== "custom" ? connect(one) : open(one))} disabled=${!!busy}
@@ -53,6 +68,7 @@ export function ConnectAi({ onDone }) {
     <p class="muted">${t("Fud AI uses an AI of your own for photos, voice, your own words and Coach. Everything else works without one.")}</p>
     ${problem && html`<${Notice} kind="bad">${problem}<//>`}
     ${here.length + saved.length > 0 && html`<${Section} title=${t("Ready on this computer")}><${List}>${[...here, ...saved].map(row)}<//><//>`}
+    ${plans.length > 0 && html`<${Section} title=${t("With your own plan")}><${List}>${plans.map(row)}<//><//>`}
     ${free.length > 0 && html`<${Section} title=${t("With a free key")}><${List}>${free.map(row)}<//><//>`}
     ${all ? html`<${Section} title=${t("Others")}><${FindAi} value=${search} onChange=${setSearch} /><${List}>${rest.filter(one => isNamed(one, search)).map(row)}<//><//>` : html`<${Button} kind="soft" onClick=${() => setAll(true)}>${t("Show {n} more", { n: rest.length })}<//>`}</div>`;
 }

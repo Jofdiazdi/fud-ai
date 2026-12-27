@@ -45,7 +45,7 @@ function ConnectSheet({ provider, onClose, onDone }) {
   const [model, setModel] = useState(provider.defaultModel || provider.models?.[0]?.id || "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
-  const custom = provider.kind === "custom", local = provider.kind === "local", speech = onlySpeech(provider), program = provider.kind === "program", browser = provider.signIn === "browser";
+  const custom = provider.kind === "custom", local = provider.kind === "local", speech = onlySpeech(provider), program = provider.kind === "program", browser = provider.signIn === "browser", plan = provider.kind === "plan", fresh = plan && !provider.ready;
   const [signIn, setSignIn] = useState(null); // the page to sign in on
   const [code, setCode] = useState("");
   const open = useRef(true);
@@ -53,6 +53,7 @@ function ConnectSheet({ provider, onClose, onDone }) {
   const ok = (!provider.needsKey || key.trim() || provider.env) && (!custom || (/^https?:\/\/\S+$/.test(address.trim()) && model.trim()));
   const go = async () => {
     if (!ok || busy) return;
+    if (fresh) { viaBrowser(); return; }
     connect({ ...(key.trim() ? { key: key.trim() } : provider.env ? { useEnv: true } : {}), ...(address.trim() && address.trim() !== provider.baseUrl ? { baseUrl: address.trim() } : {}) });
   };
   const connect = async (extra) => {
@@ -75,12 +76,13 @@ function ConnectSheet({ provider, onClose, onDone }) {
       connect({ signIn: "wait" });
     } catch (problem) { setError(problem.message); }
   };
-  return html`<${Sheet} title=${provider.name} onClose=${onClose} footer=${html`<${Button} busy=${busy} disabled=${!ok} onClick=${go}>${busy ? (signIn ? t("Waiting") : t("Checking")) : program ? t("Use {name}", { name: provider.name }) : t("Connect")}<//>`}>
+  return html`<${Sheet} title=${provider.name} onClose=${onClose} footer=${html`<${Button} busy=${busy} disabled=${!ok} onClick=${go}>${busy ? (signIn ? t("Waiting") : t("Checking")) : program ? t("Use {name}", { name: provider.name }) : fresh ? t("Continue with {name}", { name: provider.name }) : t("Connect")}<//>`}>
     <form class="stack-l" onSubmit=${(event) => { event.preventDefault(); go(); }}>
       ${provider.note && html`<${Notice} kind=${provider.billsKey ? "warn" : "info"}>${provider.note}<//>`}
       ${provider.env && html`<p class="muted small">${t("A key was found in {name} on this computer. Leave the key empty to use it.", { name: provider.env })}</p>`}
       ${browser && (signIn ? html`<div class="stack"><p>${t("Say yes on the page that opened, then come back here.")} <a href=${signIn} target="_blank" rel="noreferrer">${t("Open it again")}</a></p>
-          <${Field} label=${t("Nothing happens? Paste the address of the last page")} autocomplete="off" spellcheck="false" value=${code} onChange=${setCode} trailing=${html`<${Button} kind="plain" small disabled=${!code.trim()} onClick=${() => connect({ code: codeIn(code.trim()) })}>${t("Use it")}<//>`} /></div>`
+          <${Field} label=${t("Nothing happens? Paste the address of the last page")} autocomplete="off" spellcheck="false" value=${code} onChange=${setCode} trailing=${html`<${Button} kind="plain" small disabled=${!code.trim()} onClick=${() => connect({ code: plan ? code.trim() : codeIn(code.trim()) })}>${t("Use it")}<//>`} /></div>`
+        : plan ? fresh && html`<p class="muted small line"><${Icon} name="lock" size=${15} />${t("Your browser opens, and you allow Fud AI there. Your sign-in is kept on this computer only.")}</p>`
         : html`<div class="stack"><${Button} wide icon="external" disabled=${busy} onClick=${viaBrowser}>${t("Sign in with {name}", { name: provider.name })}<//><p class="muted small st-or">${t("No key to copy. Or use a key:")}</p></div>`)}
       ${provider.needsKey && !signIn && isLink(provider.keyUrl) && html`<div class="st-step"><span class="st-n">1</span><div class="grow"><b>${provider.free ? t("Get a free key") : t("Get a key")}</b><p class="muted small">${t("Sign in on their page, make a key and copy it.")}</p></div><${Button} kind="soft" small icon="external" href=${provider.keyUrl}>${t("Open the page")}<//></div>`}
       ${(provider.needsKey || custom) && !signIn && html`<div class="st-step"><span class="st-n">${custom ? 1 : 2}</span><div class="grow stack">
@@ -88,7 +90,7 @@ function ConnectSheet({ provider, onClose, onDone }) {
         <${Field} label=${custom ? t("Key (if it needs one)") : t("Paste the key here")} type="password" autocomplete="off" spellcheck="false" autofocus=${!custom && !browser} value=${key} onChange=${(text) => { setKey(text); setError(null); }} />
         <p class="muted small line"><${Icon} name="lock" size=${15} />${t("Kept on this computer only. It is never shown again.")}</p></div></div>`}
       ${local && html`<${Field} label=${t("Address")} type="url" placeholder=${t("Found by itself")} value=${address} onChange=${setAddress} hint=${t("Only needed when it runs somewhere else.")} />`}
-      ${!speech && html`<${ModelField} provider=${provider} value=${model} onChange=${setModel} />`}
+      ${!speech && !fresh && html`<${ModelField} provider=${provider} value=${model} onChange=${setModel} />`}
       ${error && html`<${Notice} kind="bad">${error}<//>`}
       <button type="submit" hidden></button></form><//>`;
 }
@@ -117,6 +119,7 @@ function InUse({ status, provider, reload }) {
   return html`<${Card} class="st-inuse"><div class="line st-now"><${AiLogo} id=${provider.id} size=${52} /><div class="grow"><span class="muted small">${t("In use")}</span><h2>${provider.name}</h2><p class="muted small">${provider.status}</p></div><${Button} kind="soft" busy=${busy} onClick=${test}>${t("Test")}<//></div>
     ${answer && html`<${Notice} icon=${answer.bad || answer.warn ? "warning" : "check-circle"} kind=${answer.bad ? "bad" : answer.warn ? "warn" : "info"}>${answer.text}<//>`}
     ${status.billsKey && provider.note && html`<${Notice} icon="warning" kind="warn">${provider.note}<//>`}
+    ${isLink(provider.usageUrl) && html`<p class="muted small">${t("Using your {name} plan.", { name: provider.name })} <a href=${provider.usageUrl} target="_blank" rel="noreferrer">${t("Manage usage")}</a></p>`}
     <div class="st-lines">${provider.models?.length > 1 ? html`<${Row} title=${t("Model")} trailing=${html`<${Select} label=${t("Model")} value=${status.model} options=${provider.models.map((one) => ({ value: one.id, label: one.name }))} onChange=${choose} />`} />` : html`<${Row} title=${t("Model")} value=${nameOfModel(provider, status.model)} />`}
       <${Row} title=${t("Reads photos")} value=${status.vision === false ? t("No, choose another model for photos") : t("Yes")} /></div><//>`;
 }
@@ -156,7 +159,7 @@ export function AISection() {
   const chat = providers.filter((one) => !onlySpeech(one));
   const current = chat.find((one) => one.id === status.provider);
   const use = async (one) => { if (await attempt(() => api.ai("use", { provider: one.id, model: one.model || one.defaultModel || one.models?.[0]?.id || "" }), { done: t("Fud AI uses {name} now", { name: one.name }) })) load(); };
-  const forget = async (one) => { if (await confirm({ title: t("Disconnect {name}?", { name: one.name }), text: one.needsKey ? t("Its key is deleted from this computer.") : t("You can connect it again at any time."), danger: true, action: t("Disconnect") }) && await attempt(() => api.ai("disconnect", { provider: one.id }), { done: t("Disconnected") })) load(); };
+  const forget = async (one) => { if (await confirm({ title: t("Disconnect {name}?", { name: one.name }), text: one.needsKey ? t("Its key is deleted from this computer.") : t("You can connect it again at any time."), danger: true, action: t("Disconnect") })) { const answer = await attempt(() => api.ai("disconnect", { provider: one.id }), { done: t("Disconnected") }); if (answer) done(answer.warning ? { provider: one, warning: answer.warning } : null); } };
   const line = (one) => {
     const inUse = status.ready && one.id === status.provider;
     // A program that was never used here shows what it costs first.
@@ -178,6 +181,7 @@ export function AISection() {
     <${InUse} status=${status} provider=${current} reload=${load} />
     <div class="st-ai">
       <div class="stack-l">
+        ${part(t("Sign in with your own plan"), t("Uses the plan you already pay for. Nothing to install."), chat.filter((one) => one.kind === "plan"))}
         ${part(t("Already on this computer"), t("Uses the plan you already pay for. No key needed."), here)}
         ${away.length > 0 && !others && html`<div><${Button} kind="plain" small onClick=${() => setOthers(true)}>${here.length ? t("Other programs ({n})", { n: away.length }) : t("Programs that work with your own plan ({n})", { n: away.length })}<//></div>`}
         ${others && part(t("Other programs"), t("Install one and sign in, and it shows up above."), away)}

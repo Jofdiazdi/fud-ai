@@ -22,6 +22,10 @@ pub enum Kind {
     Unreadable,
     NotInstalled,
     SignedOut,
+    /// The account may not use its plan here, or the person didn't allow it.
+    Refused,
+    OtherAccount,
+    NotSaved,
     Address,
     Stopped,
     Generic,
@@ -82,6 +86,9 @@ impl AiError {
             Kind::Unreadable => "unreadable",
             Kind::NotInstalled => "not_installed",
             Kind::SignedOut => "signed_out",
+            Kind::Refused => "refused",
+            Kind::OtherAccount => "other_account",
+            Kind::NotSaved => "not_saved",
             Kind::Address => "bad_address",
             Kind::Stopped => "stopped",
             Kind::Generic => "failed",
@@ -128,12 +135,29 @@ impl AiError {
             Kind::Unreadable => t!("Couldn't understand the answer of {who}. Try again."),
             Kind::NotInstalled => t!("{who} isn't installed on this computer."),
             Kind::SignedOut => t!("{who} isn't signed in. Sign in to it and try again."),
+            Kind::Refused => t!(
+                "{who} didn't let Fud AI use your plan. Sign in again and allow it. If that doesn't help, your account can't be used here."
+            ),
+            Kind::OtherAccount => {
+                t!("That's another account than last time. Sign in to {who} once more to use it.")
+            }
+            Kind::NotSaved => {
+                t!("The sign-in couldn't be saved. Check that Fud AI can write to its folder.")
+            }
             Kind::Address => {
                 t!("That address doesn't work. It should look like http://localhost:8080/v1.")
             }
             Kind::Stopped => t!("Stopped."),
             Kind::Generic => t!("{who} couldn't answer. Try again or use another AI."),
         }
+    }
+
+    /// With a plan there is no key: what refuses one refuses the plan.
+    pub fn for_plan(mut self) -> Self {
+        if self.kind == Kind::BadKey {
+            self.kind = Kind::Refused;
+        }
+        self
     }
 
     pub fn to_value(&self) -> Value {
@@ -148,6 +172,9 @@ fn has(text: &str, markers: &[&str]) -> bool {
 /// The kind of a failed HTTP answer; the rules of the phone (`AIErrorKind.classify`).
 pub fn classify(status: u16, raw: &str) -> AiError {
     let text = raw.to_lowercase();
+    if let Some(kind) = plan_trouble(&text) {
+        return kind.into();
+    }
     let kind = if has(&text, &["key limit exceeded"]) {
         if text.contains("daily") {
             Kind::DailyQuota
@@ -246,6 +273,24 @@ pub fn classify(status: u16, raw: &str) -> AiError {
             ],
         );
     error
+}
+
+/// OpenAI's codes for a ChatGPT plan that is used in another app
+/// (<https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery>).
+fn plan_trouble(text: &str) -> Option<Kind> {
+    const CODES: [(&str, Kind); 7] = [
+        ("subscription_sharing_usage_limit_exceeded", Kind::Quota),
+        ("subscription_sharing_usage_unavailable", Kind::Overloaded),
+        ("subscription_sharing_user_unavailable", Kind::Overloaded),
+        ("subscription_sharing_user_not_eligible", Kind::Refused),
+        ("subscription_sharing_invalid_user", Kind::SignedOut),
+        ("chatpass_v2_", Kind::Refused),
+        ("subscription_sharing_", Kind::Generic),
+    ];
+    CODES
+        .iter()
+        .find(|(code, _)| text.contains(code))
+        .map(|(_, kind)| *kind)
 }
 
 fn refuses_photos(text: &str) -> bool {

@@ -978,6 +978,7 @@ fn ai_rows(app: &App, answer: &Value, status: &Value) -> Vec<Pick> {
         _ if is_connected(one) => 1,
         ("program", true) => 2,
         ("local", true) => 3,
+        ("plan", _) => 3,
         ("key", _) if one["free"] == true => 4,
         ("key", _) => 5,
         ("local", _) => 6,
@@ -993,6 +994,7 @@ fn ai_rows(app: &App, answer: &Value, status: &Value) -> Vec<Pick> {
             let side = match rank {
                 0 => t!("in use"),
                 1 => t!("connected"),
+                _ if one["kind"] == "plan" => t!("your own plan"),
                 2 | 3 => t!("on this computer"),
                 4 => t!("free key"),
                 5 => t!("key"),
@@ -1052,6 +1054,11 @@ fn provider(app: &mut App, one: &Value) {
                     app.refresh();
                     if answer["ok"] == false {
                         app.bad(problem(&answer))
+                    } else if let Some(warning) = answer["warning"].as_str() {
+                        app.open(Note {
+                            title: t!("Disconnected"),
+                            text: warning.into(),
+                        })
                     } else {
                         app.say(t!("Disconnected"))
                     }
@@ -1142,20 +1149,25 @@ fn set_up(app: &mut App, one: &Value) {
         _ => {
             if one["signIn"] == "browser" {
                 let (a, b, c, shown) = (one.clone(), id.clone(), id, name.clone());
+                let whole = one["kind"] == "plan";
                 let other = name.clone();
-                let items = vec![
+                let mut items = vec![
                     Pick::new(t!("Sign in with the browser"), move |app| {
                         connect(app, &shown, json!({ "provider": b, "signIn": true }))
                     })
                     .sign("↗")
                     .sub(note),
                     Pick::new(t!("Sign in on another device"), move |app| {
-                        sign_in_elsewhere(app, &other, &c)
+                        sign_in_elsewhere(app, &other, &c, whole)
                     })
                     .sign("⧉")
                     .sub(t!("shows an address, for SSH")),
-                    Pick::new(t!("Paste a key"), move |app| key_form(app, &a)).sign("✎"),
                 ];
+                // A plan has no key.
+                if one["needsKey"] == true {
+                    items
+                        .push(Pick::new(t!("Paste a key"), move |app| key_form(app, &a)).sign("✎"));
+                }
                 return app.open(Picker::new(name, items, 0));
             }
             key_form(app, one);
@@ -1214,7 +1226,8 @@ impl Modal for Agree {
 }
 
 /// The browser is on another device: its address is shown, and the code it gives can be typed here.
-fn sign_in_elsewhere(app: &mut App, name: &str, id: &str) {
+/// `whole` is for a service that needs the whole address, not only the code in it.
+fn sign_in_elsewhere(app: &mut App, name: &str, id: &str, whole: bool) {
     let (ai, name, id) = (app.ai.clone(), name.to_string(), id.to_string());
     let args = json!({ "provider": id, "signIn": "start" });
     app.spawn(async move { ai.connect(args).await }, move |app, answer| {
@@ -1223,7 +1236,7 @@ fn sign_in_elsewhere(app: &mut App, name: &str, id: &str) {
         let form = Form::new(t!("Sign in to {name}"), t!("Continue"), vec![field], move |app, values| {
             let code = values["code"].as_str().unwrap_or("");
             // The whole address the browser ended on works too.
-            let code = code.split_once("code=").map_or(code, |(_, rest)| rest.split('&').next().unwrap_or(rest));
+            let code = if whole { code } else { code.split_once("code=").map_or(code, |(_, rest)| rest.split('&').next().unwrap_or(rest)) };
             connect(app, &name, if code.is_empty() { json!({ "provider": id, "signIn": "wait" }) } else { json!({ "provider": id, "code": code }) });
             Then::Close
         });

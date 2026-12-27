@@ -51,7 +51,7 @@ Friday, 25 December                         On this computer
 ## Start
 
 1. **Open it:** the app, `fud-ai web` in the browser, or `fud-ai tui` in the terminal.
-2. **Connect your AI:** in Settings → AI, or with `fud-ai ai connect`. That can be a key of one of about 50 services (some have a free plan), a model on your own computer through Ollama, LM Studio and others, or a program you are signed in to already, such as Claude Code or Codex.
+2. **Connect your AI:** in Settings → AI, or with `fud-ai ai connect`. That can be your ChatGPT plan (**Continue with ChatGPT**, or `fud-ai ai connect chatgpt`), a key of one of about 50 services (some have a free plan), a model on your own computer through Ollama, LM Studio and others, or a program you are signed in to already, such as Claude Code or Codex.
 3. **Log something:**
 
    ```sh
@@ -107,7 +107,7 @@ Claude, Codex, OpenCode, Cursor and other apps that support MCP can read and fil
 
 There is no account and no server of ours. The computer's diary is on your computer, and a phone is reached directly over your own Wi-Fi or Tailscale network, encrypted. What you ask your AI goes to the AI you chose. Barcodes are looked up at Open Food Facts.
 
-Your files are in the folder that `fud-ai about` shows. They include a private copy of the phone's diary, so it can be shown when the phone is away; `fud-ai link forget` deletes it. Keys for an AI go in your system's keychain where there is one.
+Your files are in the folder that `fud-ai about` shows. They include a private copy of the phone's diary, so it can be shown when the phone is away; `fud-ai link forget` deletes it. Keys for an AI go in your system's keychain where there is one. A ChatGPT sign-in is in `chatgpt.json` there; disconnecting ends it here and at OpenAI.
 
 Once a day, Fud AI asks npm whether there is a newer version, and only tells you. While it is open, it also gets the newest list of AI models from fud-ai.app, so a retired model can be replaced without an update; the request says nothing about you. `FUD_AI_NO_UPDATE_CHECK=1` turns both off.
 

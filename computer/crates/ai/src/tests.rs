@@ -24,15 +24,15 @@ pub struct Asked {
     /// Such as `POST /v1/chat/completions?x=1`.
     pub line: String,
     head: String,
-    raw: Vec<u8>,
+    pub raw: Vec<u8>,
 }
 
 impl Asked {
-    fn body(&self) -> Value {
+    pub fn body(&self) -> Value {
         serde_json::from_slice(&self.raw).unwrap_or_default()
     }
 
-    fn header(&self, name: &str) -> Option<&str> {
+    pub fn header(&self, name: &str) -> Option<&str> {
         self.head
             .lines()
             .filter_map(|line| line.split_once(": "))
@@ -102,7 +102,7 @@ impl Server {
         Server { url, asked }
     }
 
-    fn asked(&self) -> Vec<Asked> {
+    pub fn asked(&self) -> Vec<Asked> {
         self.asked.lock().unwrap().clone()
     }
 }
@@ -113,7 +113,7 @@ fn chat(text: &str) -> Answer {
     (200, JSON, json!({ "choices": [{ "message": { "role": "assistant", "content": text }, "finish_reason": "stop" }] }).to_string())
 }
 
-fn stream(events: &[Value]) -> Answer {
+pub fn stream(events: &[Value]) -> Answer {
     let body = events
         .iter()
         .map(|event| format!("data: {event}\n\n"))
@@ -122,11 +122,11 @@ fn stream(events: &[Value]) -> Answer {
     (200, "text/event-stream", body)
 }
 
-fn egg() -> String {
+pub fn egg() -> String {
     json!({ "name": "Egg", "emoji": "🥚", "calories": 72, "protein": 6.3, "carbs": 0.4, "fat": 4.8, "serving_size_grams": 50, "sodium": 71 }).to_string()
 }
 
-struct Setup {
+pub struct Setup {
     folder: tempfile::TempDir,
     env: HashMap<String, String>,
     addresses: HashMap<String, String>,
@@ -134,7 +134,7 @@ struct Setup {
 }
 
 impl Setup {
-    fn new() -> Self {
+    pub fn new() -> Self {
         // Nothing listens there, so servers on the real computer are never asked.
         let nowhere = "http://127.0.0.1:9/v1";
         let addresses = catalog::all()
@@ -150,7 +150,7 @@ impl Setup {
         }
     }
 
-    fn at(mut self, provider: &str, url: impl Into<String>) -> Self {
+    pub fn at(mut self, provider: &str, url: impl Into<String>) -> Self {
         self.addresses.insert(provider.into(), url.into());
         self
     }
@@ -182,11 +182,11 @@ impl Setup {
         self
     }
 
-    fn home(&self) -> std::path::PathBuf {
+    pub fn home(&self) -> std::path::PathBuf {
         self.folder.path().join("home")
     }
 
-    fn open(&self) -> Ai {
+    pub fn open(&self) -> Ai {
         let folders = vec![self.bin(), "/bin".into(), "/usr/bin".into()];
         let places = Places::new(folders, self.env.clone());
         Ai::new(
@@ -202,7 +202,7 @@ impl Setup {
     }
 }
 
-fn say(text: &str) -> FoodRequest {
+pub fn say(text: &str) -> FoodRequest {
     FoodRequest {
         text: Some(text.into()),
         kind: "auto".into(),
@@ -221,7 +221,7 @@ fn photo() -> Photo {
     }
 }
 
-fn with_photo() -> FoodRequest {
+pub fn with_photo() -> FoodRequest {
     FoodRequest {
         photos: vec![photo()],
         kind: "auto".into(),
@@ -229,7 +229,7 @@ fn with_photo() -> FoodRequest {
     }
 }
 
-fn everything_in(folder: &Path) -> String {
+pub fn everything_in(folder: &Path) -> String {
     let files = std::fs::read_dir(folder)
         .into_iter()
         .flatten()

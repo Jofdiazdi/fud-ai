@@ -113,10 +113,13 @@ async fn turn(
     deltas: Option<&Deltas>,
     compact: bool,
 ) -> Result<Reply> {
-    let stream = deltas.is_some();
-    let responses = target.provider.id == "openai"
-        && !request.tools.is_empty()
-        && target.provider.needs_responses_for_tools(&target.model);
+    let plan = target.provider.format == Format::ChatGpt;
+    // A plan only answers in streams.
+    let stream = deltas.is_some() || plan;
+    let responses = plan
+        || (target.provider.id == "openai"
+            && !request.tools.is_empty()
+            && target.provider.needs_responses_for_tools(&target.model));
     let base = &target.base_url;
     let (url, body) = match target.provider.format {
         Format::Gemini => {
@@ -133,6 +136,10 @@ async fn turn(
         Format::Anthropic => (
             format!("{base}/messages"),
             anthropic_body(target, request, compact, stream),
+        ),
+        Format::ChatGpt => (
+            format!("{base}/responses"),
+            plan_body(target, request, compact),
         ),
         Format::OpenAi if responses => (
             format!("{base}/responses"),
@@ -164,7 +171,9 @@ async fn turn(
     } else {
         &WAITS
     };
-    let response = http::send(sent, request.more_left, waits).await?;
+    let response = http::send(sent, request.more_left, waits)
+        .await
+        .map_err(|error| if plan { error.for_plan() } else { error })?;
 
     let mut whole = if stream && http::is_stream(&response) {
         let mut events = Sse::new(response);
@@ -412,7 +421,7 @@ fn join<'a>(parts: impl Iterator<Item = &'a Value>) -> String {
 
 // MARK: OpenAI Responses
 
-fn responses_body(target: &Target, request: &Request, compact: bool, stream: bool) -> Value {
+fn responses_input(request: &Request, compact: bool) -> Vec<Value> {
     let mut input = Vec::new();
     for message in messages(request, compact) {
         match message {
@@ -428,7 +437,11 @@ fn responses_body(target: &Target, request: &Request, compact: bool, stream: boo
             ),
         }
     }
-    let tools: Vec<Value> = request
+    input
+}
+
+fn responses_tools(request: &Request) -> Vec<Value> {
+    request
         .tools
         .iter()
         .map(|tool| {
@@ -437,12 +450,46 @@ fn responses_body(target: &Target, request: &Request, compact: bool, stream: boo
             tool["strict"] = false.into();
             tool
         })
-        .collect();
+        .collect()
+}
+
+fn responses_body(target: &Target, request: &Request, compact: bool, stream: bool) -> Value {
     json!({
-        "model": target.model, "instructions": request.system, "input": input, "tools": tools, "tool_choice": "auto",
+        "model": target.model, "instructions": request.system, "input": responses_input(request, compact),
+        "tools": responses_tools(request), "tool_choice": "auto",
         "max_output_tokens": ANSWER_TOKENS + THINKING_TOKENS, "reasoning": { "effort": "low" }, "store": false,
         "include": ["reasoning.encrypted_content"], "stream": stream,
     })
+}
+
+/// What Fud AI's tools are called together.
+const NAMESPACE: &str = "fud_ai";
+
+/// A plan takes no limit for the answer, and functions only in a namespace
+/// (<https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations>).
+fn plan_body(target: &Target, request: &Request, compact: bool) -> Value {
+    let mut body = json!({
+        "model": target.model, "input": responses_input(request, compact), "reasoning": { "effort": "low" },
+        "store": false, "include": ["reasoning.encrypted_content"], "stream": true,
+    });
+    if !request.system.is_empty() {
+        body["instructions"] = request.system.as_str().into();
+    }
+    if !request.tools.is_empty() {
+        body["tools"] = json!([{
+            "type": "namespace", "name": NAMESPACE, "description": "The person's food diary in Fud AI.",
+            "tools": responses_tools(request),
+        }]);
+        body["tool_choice"] = "auto".into();
+    }
+    body
+}
+
+/// `fud_ai.get_steps` → `get_steps`
+fn tool_name(name: &str) -> &str {
+    name.strip_prefix(NAMESPACE)
+        .and_then(|name| name.strip_prefix('.'))
+        .unwrap_or(name)
 }
 
 fn read_responses(whole: &mut Value) -> Result<Reply> {
@@ -458,7 +505,7 @@ fn read_responses(whole: &mut Value) -> Result<Reply> {
         match item["type"].as_str() {
             Some("function_call") => reply.calls.push(Call {
                 id: item["call_id"].as_str().ok_or(Kind::Unreadable)?.to_owned(),
-                name: item["name"].as_str().ok_or(Kind::Unreadable)?.to_owned(),
+                name: tool_name(item["name"].as_str().ok_or(Kind::Unreadable)?).to_owned(),
                 args: arguments(&item["arguments"]),
             }),
             Some("message") => {
@@ -673,6 +720,13 @@ fn event_error(event: &Value) -> Option<AiError> {
         {
             &event["response"]["error"]
         }
+        // OpenAI's own error event has the code beside the type.
+        Value::Object(map)
+            if map.get("type").is_some_and(|kind| kind == "error")
+                && !map.contains_key("error") =>
+        {
+            event
+        }
         Value::Object(map) => map.get("error")?,
         _ => return None,
     };
@@ -698,6 +752,8 @@ struct Gathered {
     whole: Value,
     /// Of an OpenAI-compatible stream, how much of the text was already passed on.
     sent: usize,
+    /// Of a Responses stream, what is finished.
+    items: Vec<Value>,
 }
 
 impl Gathered {
@@ -749,8 +805,16 @@ impl Gathered {
     fn responses(&mut self, mut event: Value) -> Option<String> {
         match event["type"].as_str()? {
             "response.output_text.delta" => event["delta"].as_str().map(str::to_owned),
+            "response.output_item.done" => {
+                self.items.push(event["item"].take());
+                None
+            }
             "response.completed" | "response.incomplete" => {
                 self.whole = event["response"].take();
+                // Nothing is stored with a plan, so the end can come without what was sent before.
+                if self.whole["output"].as_array().is_none_or(Vec::is_empty) {
+                    self.whole["output"] = std::mem::take(&mut self.items).into();
+                }
                 None
             }
             _ => None,
@@ -882,6 +946,38 @@ mod tests {
                 args: json!({ "from": "x" })
             }]
         );
+    }
+
+    #[test]
+    fn a_plan_calls_tools_in_a_namespace() {
+        let events = [
+            json!({ "type": "response.output_item.done", "item": { "type": "reasoning", "encrypted_content": "e" } }),
+            json!({ "type": "response.output_item.done", "item": { "type": "function_call", "namespace": "fud_ai", "call_id": "a", "name": "get_steps", "arguments": "{}" } }),
+            json!({ "type": "response.output_item.done", "item": { "type": "function_call", "call_id": "b", "name": "fud_ai.log_water", "arguments": "{\"ml\":250}" } }),
+            json!({ "type": "response.completed", "response": { "status": "completed", "output": [] } }),
+        ];
+        let (mut whole, _) = gather(&events, Gathered::responses);
+        let reply = read_responses(&mut whole).unwrap();
+        let names: Vec<&str> = reply.calls.iter().map(|call| call.name.as_str()).collect();
+        assert_eq!(names, ["get_steps", "log_water"]);
+        assert_eq!(reply.calls[1].args, json!({ "ml": 250 }));
+        // Given back exactly as it came.
+        assert_eq!(reply.native[1]["namespace"], "fud_ai");
+
+        let target = Target {
+            provider: crate::catalog::find("chatgpt").unwrap(),
+            model: "gpt-6-luna".into(),
+            base_url: String::new(),
+            key: None,
+        };
+        let request = Request {
+            messages: vec![user("Hi", Arc::default())],
+            tools: vec![json!({ "name": "get_steps", "description": "d", "parameters": { "type": "object" } })].into(),
+            ..Request::default()
+        };
+        let body = plan_body(&target, &request, false);
+        assert_eq!(body["tools"][0]["type"], "namespace");
+        assert_eq!(body["tools"][0]["tools"][0]["name"], "get_steps");
     }
 
     #[test]

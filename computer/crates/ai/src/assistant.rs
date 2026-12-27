@@ -20,6 +20,7 @@ use crate::{
     backups::{self, Entry, Tries},
     barcode,
     catalog::{self, Format, Kind as Sort, Provider},
+    chatgpt::{self, ChatGpt},
     coach::{self, Model},
     config::{Account, Choice, Config, KeyPlace, Store},
     engine::{Engine, Way},
@@ -58,6 +59,8 @@ pub struct Ai {
     /// Looks at programs and servers that haven't finished yet.
     running: Mutex<HashMap<String, Shared<BoxFuture<'static, ()>>>>,
     sign_in: Mutex<Option<Arc<SignIn>>>,
+    chatgpt: Arc<ChatGpt>,
+    plan_sign_in: Mutex<Option<Arc<chatgpt::Pending>>>,
 }
 
 const MODELS_LAST: Duration = Duration::from_secs(600);
@@ -118,22 +121,27 @@ fn not_saved() -> Value {
 
 impl Ai {
     pub fn new(folder: &Path, options: Options) -> Self {
+        let client = http::client();
+        let site = options.addresses.get(chatgpt::SITE);
+        let chatgpt = Arc::new(ChatGpt::new(folder, site, client.clone()));
         Ai {
             config: Store::new(folder),
             secrets: Secrets::new(folder, options.keychain),
-            client: http::client(),
+            client,
             options,
             models: Arc::default(),
             states: Arc::default(),
             running: Mutex::default(),
             sign_in: Mutex::default(),
+            chatgpt,
+            plan_sign_in: Mutex::default(),
         }
     }
 
     fn address(&self, provider: &Provider, account: Option<&Account>) -> String {
         let own = account
             .and_then(|account| account.base_url.clone())
-            .filter(|_| provider.kind != Sort::Key);
+            .filter(|_| !matches!(provider.kind, Sort::Key | Sort::Plan));
         own.or_else(|| self.options.addresses.get(provider.id).cloned())
             .unwrap_or_else(|| provider.base_url.clone())
     }
@@ -172,6 +180,7 @@ impl Ai {
                     KeyPlace::Env => self.env_key(provider).is_some(),
                     KeyPlace::Keychain | KeyPlace::File => true,
                 }),
+                Sort::Plan => account.is_some() && self.chatgpt.is_signed_in(),
                 Sort::Custom => !self.address(provider, account).is_empty(),
                 Sort::Local => true,
             },
@@ -207,7 +216,11 @@ impl Ai {
             ),
             Known::Provider(provider) => {
                 let failed = |kind: Kind| AiError::from(kind).by(provider.name);
-                let key = self.key(provider, account).await;
+                let key = if provider.kind == Sort::Plan {
+                    Some(self.plan_token().await?)
+                } else {
+                    self.key(provider, account).await
+                };
                 if provider.needs_key() && key.is_none() {
                     return Err(failed(Kind::NoKey));
                 }
@@ -263,7 +276,11 @@ impl Ai {
             provider,
             model: String::new(),
             base_url: self.address(provider, account),
-            key: self.key(provider, account).await,
+            key: if provider.kind == Sort::Plan {
+                Some(self.plan_token().await?)
+            } else {
+                self.key(provider, account).await
+            },
         };
         let models = fetch_models(&self.client, &target).await?;
         lock(&self.models).insert(provider.id.into(), (Instant::now(), models.clone()));
@@ -382,19 +399,30 @@ impl Ai {
         let look = match provider.kind {
             Sort::Key => connected && provider.format != Format::Speech,
             Sort::Local => true,
-            Sort::Custom => connected,
+            Sort::Custom | Sort::Plan => connected,
         };
         if look {
-            let target = Target {
+            let mut target = Target {
                 provider,
                 model: String::new(),
                 base_url: self.address(provider, account),
                 key: self.key(provider, account).await,
             };
             let client = self.client.clone();
-            let load =
-                || async move { fetch_models(&client, &target).await.unwrap_or_default() }.boxed();
-            let last = if provider.kind == Sort::Key {
+            let plan = (provider.kind == Sort::Plan).then(|| self.chatgpt.clone());
+            let load = || {
+                async move {
+                    if let Some(plan) = plan {
+                        target.key = plan.token().await.ok();
+                        if target.key.is_none() {
+                            return Vec::new();
+                        }
+                    }
+                    fetch_models(&client, &target).await.unwrap_or_default()
+                }
+                .boxed()
+            };
+            let last = if matches!(provider.kind, Sort::Key | Sort::Plan) {
                 MODELS_LAST
             } else {
                 LOCAL_MODELS_LAST
@@ -433,15 +461,16 @@ impl Ai {
             .or_else(|| first_model(&models));
         json!({
             "id": provider.id, "name": provider.name,
-            "kind": match provider.kind { Sort::Key => "key", Sort::Local => "local", Sort::Custom => "custom" },
+            "kind": match provider.kind { Sort::Key => "key", Sort::Plan => "plan", Sort::Local => "local", Sort::Custom => "custom" },
             "needsKey": provider.needs_key(), "keyUrl": some(provider.key_url), "free": provider.free,
             "models": models, "defaultModel": default_model, "model": model,
             "ready": connected, "status": status, "installHint": if provider.kind == Sort::Local { some(provider.key_url) } else { Value::Null },
-            "note": some(provider.note), "env": env, "baseUrl": if provider.needs_key() { Value::Null } else { some(&self.address(provider, account)) },
+            "note": some(provider.note), "env": env, "baseUrl": if matches!(provider.kind, Sort::Key | Sort::Plan) { Value::Null } else { some(&self.address(provider, account)) },
             "addressHint": some(provider.address_hint),
             "checking": checking, "loadingModels": loading,
             // Without a key to copy.
-            "signIn": if provider.id == "openrouter" { json!("browser") } else { Value::Null },
+            "signIn": if provider.id == "openrouter" || provider.kind == Sort::Plan { json!("browser") } else { Value::Null },
+            "usageUrl": if provider.kind == Sort::Plan { json!(chatgpt::USAGE) } else { Value::Null },
             "speech": speech::SERVICES.iter().any(|(id, _)| *id == provider.id), "chat": provider.format != Format::Speech,
         })
     }
@@ -550,6 +579,125 @@ impl Ai {
             tries: Tries::new(tries),
             own,
         })
+    }
+
+    async fn plan_token(&self) -> Result<String> {
+        self.chatgpt
+            .token()
+            .await
+            .map_err(|error| error.by("ChatGPT"))
+    }
+
+    /// Signs in to ChatGPT, or gives an answer to give back as it is. The steps are those of `signed_in`.
+    async fn plan_signed_in(&self, args: &Value) -> std::result::Result<(), Value> {
+        let failed = |error: AiError| error.by("ChatGPT").to_value();
+        let expired = || {
+            fail(
+                "sign_in_expired",
+                t!("That sign-in is over. Start it again."),
+            )
+        };
+        let start = async || {
+            // Lets go of the port of one that was never finished.
+            *lock(&self.plan_sign_in) = None;
+            let started = Arc::new(self.chatgpt.start().await.map_err(failed)?);
+            *lock(&self.plan_sign_in) = Some(started.clone());
+            Ok::<_, Value>(started)
+        };
+        let pending = || lock(&self.plan_sign_in).clone().ok_or_else(expired);
+        let (current, back) = if let Some(address) = text(args, "code") {
+            let current = pending()?;
+            let back = current.read(address).map_err(|error| {
+                if error.kind == Kind::Unreadable {
+                    fail(
+                        "bad_code",
+                        t!("Paste the whole address of the page the browser ended on."),
+                    )
+                } else {
+                    failed(error)
+                }
+            })?;
+            (current, back)
+        } else if args["signIn"] == "start" {
+            let started = start().await?;
+            return Err(ok(json!({ "signIn": { "url": started.url } })));
+        } else {
+            let current = if args["signIn"] == "wait" {
+                pending()?
+            } else {
+                let started = start().await?;
+                if self.options.browser {
+                    signin::open_browser(&started.url);
+                }
+                started
+            };
+            let back = current.wait().await.map_err(failed)?;
+            (current, back)
+        };
+        let finished = self.chatgpt.finish(&current, back).await;
+        // A code works once, whatever came of it.
+        let mut kept = lock(&self.plan_sign_in);
+        if kept
+            .as_ref()
+            .is_some_and(|kept| Arc::ptr_eq(kept, &current))
+        {
+            *kept = None;
+        }
+        drop(kept);
+        finished.map_err(failed)
+    }
+
+    /// Signs in when asked to, chooses a model and checks it.
+    async fn connect_plan(&self, provider: &'static Provider, args: &Value) -> Value {
+        let failed = |error: AiError| error.by(provider.name).to_value();
+        if args["signIn"] == true || args["signIn"].is_string() || text(args, "code").is_some() {
+            if let Err(answer) = self.plan_signed_in(args).await {
+                return answer;
+            }
+            lock(&self.models).remove(provider.id);
+        }
+        let config = self.config.load();
+        let mut account = config
+            .accounts
+            .get(provider.id)
+            .cloned()
+            .unwrap_or_default();
+        let models = match self.live_models(provider, Some(&account)).await {
+            Ok(models) => models,
+            Err(error) => return failed(error.for_plan()),
+        };
+        let offered = |wanted: &str| models.iter().any(|model| model["id"] == wanted);
+        // The small model the OpenAI key uses too, so the plan lasts longer.
+        let small = catalog::find("openai").map(|openai| openai.default_model.as_str());
+        let Some(model) = text(args, "model")
+            .map(str::to_owned)
+            .or_else(|| Some(account.model.clone()).filter(|model| offered(model)))
+            .or_else(|| small.filter(|model| offered(model)).map(str::to_owned))
+            .or_else(|| first_model(&models))
+        else {
+            return failed(Kind::ModelGone.into());
+        };
+        let choice = Choice {
+            provider: provider.id.into(),
+            model: model.clone(),
+        };
+        let checked = match self.engine(&choice, &config).await {
+            Ok(engine) => self.check(&engine).await,
+            Err(error) => Err(error),
+        };
+        match checked {
+            Ok(warning) => {
+                account.model = model;
+                self.save_account(provider.id, account, false, warning)
+            }
+            // Signed in, only used up for now.
+            Err(error) if error.kind == Kind::Quota => {
+                account.model = model;
+                let warning = error.by(provider.name).message();
+                self.save_account(provider.id, account, false, Some(warning))
+            }
+            Err(error) => failed(error),
+        }
     }
 
     async fn start_sign_in(&self, open: bool) -> Result<Arc<SignIn>> {
@@ -1201,12 +1349,16 @@ impl Assistant for Ai {
             "vision": ready && config.selected.iter().chain(&config.backups).any(|choice| self.usable(choice, &config) && self.sees(choice) != Some(false)),
             "billsKey": config.selected.as_ref().and_then(|choice| programs::find(&choice.provider)?.billed_key(&self.options.places)),
             "backups": backups, "speech": speech, "context": config.context, "referenceFoods": config.reference_foods,
-            "signIn": lock(&self.sign_in).as_ref().map(|pending| json!({ "provider": "openrouter", "url": pending.url })),
+            "signIn": lock(&self.sign_in).as_ref().map(|pending| json!({ "provider": "openrouter", "url": pending.url }))
+                .or_else(|| lock(&self.plan_sign_in).as_ref().map(|pending| json!({ "provider": chatgpt::ID, "url": pending.url }))),
         }))
     }
 
     async fn connect(&self, args: Value) -> Value {
         match known(args["provider"].as_str().unwrap_or_default()) {
+            Some(Known::Provider(provider)) if provider.kind == Sort::Plan => {
+                self.connect_plan(provider, &args).await
+            }
             Some(Known::Provider(provider)) => self.connect_provider(provider, &args).await,
             Some(Known::Program(program)) => self.connect_program(program, &args).await,
             None => unknown_provider(),
@@ -1227,6 +1379,19 @@ impl Assistant for Ai {
             .remove(provider, place.unwrap_or_default())
             .await;
         lock(&self.models).remove(provider);
+        let mut warning = None;
+        if provider == chatgpt::ID {
+            *lock(&self.plan_sign_in) = None;
+            match self.chatgpt.sign_out().await {
+                Ok(true) => {}
+                Ok(false) => {
+                    warning = Some(t!(
+                        "You're signed out here, but ChatGPT couldn't be told. You can also disconnect Fud AI in ChatGPT's settings, under Security and login."
+                    ));
+                }
+                Err(error) => return error.to_value(),
+            }
+        }
         let saved = self.config.update(|config| {
             config.accounts.remove(provider);
             config.backups.retain(|choice| choice.provider != provider);
@@ -1246,7 +1411,7 @@ impl Assistant for Ai {
         if saved.is_err() {
             not_saved()
         } else {
-            ok(json!({}))
+            ok(json!({ "warning": warning }))
         }
     }
 
