@@ -27,6 +27,8 @@ use crate::{
 const KB: usize = 1024;
 const MB: usize = 1024 * KB;
 const MOST_PHOTOS: usize = 8;
+/// As long as browsers allow. The server itself forgets a device that isn't used.
+const DEVICE_COOKIE_SECONDS: u64 = 400 * 24 * 60 * 60;
 
 pub fn router(app: App) -> Router<App> {
     let limit = DefaultBodyLimit::max;
@@ -42,9 +44,13 @@ pub fn router(app: App) -> Router<App> {
         .route("/photo", post(add_photo).layer(limit(16 * MB)))
         .route("/photo/{id}", get(photo))
         .route("/events", get(events))
+        .route("/devices", get(devices))
+        .route("/devices/code", post(new_code).layer(limit(KB)))
+        .route("/devices/remove", post(remove_device).layer(limit(KB)))
         .layer(middleware::from_fn_with_state(app, guard::signed_in));
     Router::new()
         .route("/session", post(session).layer(limit(KB)))
+        .route("/pair", post(pair).layer(limit(KB)))
         .merge(private)
         .fallback(|| async {
             (
@@ -109,6 +115,97 @@ async fn session(State(app): State<App>, input: Input<Key>) -> Response {
     ([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response()
 }
 
+#[derive(Deserialize)]
+struct Pair {
+    code: String,
+    #[serde(default)]
+    name: String,
+}
+
+/// Only a home server has devices.
+fn no_devices() -> Response {
+    let message = t!("Only a home server has devices.");
+    (StatusCode::NOT_FOUND, Json(fail("not_found", message))).into_response()
+}
+
+fn not_saved() -> Response {
+    let message = t!("That couldn't be saved. Check that Fud AI can write to its folder.");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(fail("not_saved", message)),
+    )
+        .into_response()
+}
+
+/// Lets a device in. A browser gets a cookie its page can't read, the phone app gets the secret.
+async fn pair(State(app): State<App>, headers: HeaderMap, input: Input<Pair>) -> Response {
+    let Some(home) = &app.home else {
+        return no_devices();
+    };
+    let Json(Pair { code, name }) = match input {
+        Ok(input) => input,
+        Err(rejection) => return bad(&rejection),
+    };
+    let token = match home.devices.pair(&code, &name) {
+        Ok(Some(token)) => token,
+        Ok(None) => {
+            let message =
+                t!("That code isn't right, or it is too old. Make a new one and try again.");
+            return (StatusCode::BAD_REQUEST, Json(fail("bad_code", message))).into_response();
+        }
+        Err(_) => return not_saved(),
+    };
+    if !headers.contains_key(header::ORIGIN) {
+        return Json(json!({ "ok": true, "token": token })).into_response();
+    }
+    let safe = if home.origin.starts_with("https") {
+        "; Secure"
+    } else {
+        ""
+    };
+    let cookie = format!(
+        "{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={DEVICE_COOKIE_SECONDS}{safe}"
+    );
+    ([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response()
+}
+
+async fn devices(State(app): State<App>) -> Response {
+    match &app.home {
+        Some(home) => Json(json!({ "ok": true, "devices": home.devices.list() })).into_response(),
+        None => no_devices(),
+    }
+}
+
+async fn new_code(State(app): State<App>) -> Response {
+    let Some(home) = &app.home else {
+        return no_devices();
+    };
+    match home.devices.new_code() {
+        Ok(code) => Json(json!({ "ok": true, "code": code, "minutes": 10 })).into_response(),
+        Err(_) => not_saved(),
+    }
+}
+
+#[derive(Deserialize)]
+struct Gone {
+    id: String,
+}
+
+async fn remove_device(State(app): State<App>, input: Input<Gone>) -> Response {
+    let Some(home) = &app.home else {
+        return no_devices();
+    };
+    let Json(Gone { id }) = match input {
+        Ok(input) => input,
+        Err(rejection) => return bad(&rejection),
+    };
+    match home.devices.remove(&id) {
+        Ok(true) => Json(json!({ "ok": true })).into_response(),
+        Ok(false) => Json(fail("not_found", t!("There is no such device."))).into_response(),
+        Err(_) => not_saved(),
+    }
+}
+
 async fn view(State(app): State<App>, input: Input<Ask>) -> Response {
     let Json(ask) = match input {
         Ok(input) => input,
@@ -119,6 +216,7 @@ async fn view(State(app): State<App>, input: Input<Ask>) -> Response {
     if ask.name == "state" && answer["ok"] == json!(true) {
         answer["ai"] = app.ai.status().await;
         answer["version"] = env!("CARGO_PKG_VERSION").into();
+        answer["homeServer"] = app.home.is_some().into();
     }
     Json(answer).into_response()
 }

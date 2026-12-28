@@ -1,0 +1,12 @@
+services:
+  fud-ai:
+    build: .
+    restart: unless-stopped
+    command: serve --listen 0.0.0.0:4877 --address ${FUD_AI_ADDRESS:?Put your address in .env, such as FUD_AI_ADDRESS=https://my-computer.example.ts.net}
+    environment:
+      TZ: ${TZ:-UTC}
+    # Only for this computer. Tailscale or another HTTPS proxy is in front of it.
+    ports: ["127.0.0.1:4877:4877"]
+    volumes: ["diary:/data"]
+volumes:
+  diary:

@@ -48,7 +48,7 @@ impl Sessions {
         cookies.insert(hash(&cookie), now() + COOKIE_SECONDS);
         if let Some(file) = &self.file {
             // Without the file this browser only has to be let in again after a restart.
-            let _ = write(file, &cookies);
+            let _ = write(file, &*cookies);
         }
         Some(cookie)
     }
@@ -64,7 +64,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn now() -> u64 {
+pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |time| time.as_secs())
@@ -74,14 +74,18 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn hash(secret: &str) -> String {
+pub fn hash(secret: &str) -> String {
     hex(&Sha256::digest(secret.as_bytes()))
 }
 
-fn secret() -> String {
-    let mut bytes = [0; 32];
+pub fn random<const N: usize>() -> [u8; N] {
+    let mut bytes = [0; N];
     getrandom::fill(&mut bytes).expect("the computer gives random numbers");
-    hex(&bytes)
+    bytes
+}
+
+pub fn secret() -> String {
+    hex(&random::<32>())
 }
 
 fn read(file: &Path) -> HashMap<String, u64> {
@@ -91,7 +95,8 @@ fn read(file: &Path) -> HashMap<String, u64> {
     saved
 }
 
-fn write(file: &Path, cookies: &HashMap<String, u64>) -> std::io::Result<()> {
+/// Only for the person's own user account, and never half written.
+pub fn write(file: &Path, content: &impl serde::Serialize) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(folder) = file.parent() {
         let mut builder = std::fs::DirBuilder::new();
@@ -107,6 +112,6 @@ fn write(file: &Path, cookies: &HashMap<String, u64>) -> std::io::Result<()> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options
         .open(&new)?
-        .write_all(serde_json::to_string(cookies)?.as_bytes())?;
+        .write_all(serde_json::to_string(content)?.as_bytes())?;
     std::fs::rename(new, file)
 }

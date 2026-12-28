@@ -1,6 +1,7 @@
 //! The local web app: a small server for this computer only, with the page inside it.
 //! See CONTRACT.md for the routes and `public/ui.js` for the page's parts.
 mod api;
+mod devices;
 mod files;
 mod guard;
 mod sessions;
@@ -12,8 +13,9 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::Context;
+use anyhow::{Context, bail};
 use axum::{Router, middleware};
+pub use devices::Devices;
 use fud_types::{Assistant, Diary, config_folder, t};
 use sessions::Sessions;
 use tokio::net::TcpListener;
@@ -43,6 +45,109 @@ pub(crate) struct App {
     pub ai: Arc<dyn Assistant>,
     pub sessions: Arc<Sessions>,
     pub port: u16,
+    /// Set when other devices use it too.
+    pub home: Option<Arc<Home>>,
+}
+
+/// A server for the person's own devices, at an address of its own.
+pub(crate) struct Home {
+    /// `https://fud.example.ts.net`
+    pub origin: String,
+    /// `fud.example.ts.net`
+    pub host: String,
+    pub devices: Devices,
+}
+
+/// Where the devices that were let in are remembered.
+pub fn devices() -> Devices {
+    Devices::new(config_folder().join("devices.json"))
+}
+
+impl Home {
+    pub(crate) fn new(address: &str, devices: Devices) -> anyhow::Result<Self> {
+        let origin = address.trim().trim_end_matches('/').to_ascii_lowercase();
+        let (is_safe, host) = if let Some(host) = origin.strip_prefix("https://") {
+            (true, host.strip_suffix(":443").unwrap_or(host))
+        } else if let Some(host) = origin.strip_prefix("http://") {
+            let name = host.rsplit_once(':').map_or(host, |(name, _)| name);
+            (matches!(name, "localhost" | "127.0.0.1"), host)
+        } else {
+            bail!(t!(
+                "Give the whole address, such as https://fud.example.ts.net."
+            ));
+        };
+        if !is_safe {
+            bail!(t!(
+                "The address has to start with https://, or others on the network could read your diary."
+            ));
+        }
+        if host.is_empty() || host.contains(['/', '?', '#', '@', ' ']) {
+            bail!(t!(
+                "Give only the address, such as https://fud.example.ts.net."
+            ));
+        }
+        let host = host.to_owned();
+        let scheme = if origin.starts_with("https") {
+            "https"
+        } else {
+            "http"
+        };
+        Ok(Self {
+            origin: format!("{scheme}://{host}"),
+            host,
+            devices,
+        })
+    }
+}
+
+/// Runs a server for the person's own devices until it is told to stop. HTTPS is up to what is in
+/// front of it, such as Tailscale.
+pub async fn serve_home(
+    diary: Arc<dyn Diary>,
+    ai: Arc<dyn Assistant>,
+    address: &str,
+    listen: SocketAddr,
+) -> anyhow::Result<()> {
+    let home = Home::new(address, devices())?;
+    let listener = TcpListener::bind(listen)
+        .await
+        .with_context(|| t!("{listen} can't be used. Try another one with --listen."))?;
+    println!("{}", t!("Fud AI is at {}", home.origin));
+    if home.devices.list().is_empty() {
+        println!("{}", t!("Open it on your device and type this code:"));
+        println!("  {}", home.devices.new_code()?);
+        println!(
+            "{}",
+            t!("It works once, for 10 minutes. “fud-ai devices add” gives another one.")
+        );
+    }
+    let app = router(App {
+        diary,
+        ai,
+        sessions: Arc::new(Sessions::open(None)),
+        port: listener.local_addr()?.port(),
+        home: Some(Arc::new(home)),
+    });
+    tokio::select! {
+        result = axum::serve(listener, app) => result.context("the web server stopped"),
+        () = told_to_stop() => Ok(()),
+    }
+}
+
+/// Ctrl+C, or what Docker and systemd send.
+async fn told_to_stop() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut stop) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = stop.recv() => {}
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 /// Runs the web app until Ctrl+C.
@@ -104,6 +209,7 @@ pub async fn start(
         ai,
         sessions,
         port,
+        home: None,
     });
     let task = tokio::spawn(async move {
         axum::serve(listener, app)
@@ -141,5 +247,7 @@ pub(crate) fn router(app: App) -> Router {
         .with_state(app)
 }
 
+#[cfg(test)]
+mod home_tests;
 #[cfg(test)]
 mod tests;

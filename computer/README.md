@@ -128,6 +128,18 @@ cargo test --workspace
 
 How the parts fit: [CONTRACT.md](CONTRACT.md). How a release is made: [release/README.md](release/README.md).
 
+## Your own server
+
+One computer that is always on can hold the diary, the calculations and your AI, for your phone and your other computers. It is for one person: every device you let in sees and changes the same diary.
+
+1. Give that computer an address with HTTPS. [Tailscale](https://tailscale.com/kb/1312/serve) is the easiest, and only your own devices reach it: `tailscale serve --bg 4877`.
+2. Run `fud-ai serve --address https://my-computer.example.ts.net`, with the address that Tailscale shows.
+3. Open the address on a device and type the code. `fud-ai devices add` gives one for the next device, `fud-ai devices` shows them all, and `fud-ai devices remove` ends one.
+
+With Docker: put `FUD_AI_ADDRESS=https://…` and your time zone, such as `TZ=Europe/Madrid`, in a file `.env` in this folder, then `docker compose up -d` and `docker compose logs` for the first code. `docker compose exec fud-ai fud-ai devices add` gives the next ones.
+
+Don't open it to the whole internet. A code can't be guessed, but nothing is safer than a server that others can't reach.
+
 ## Support
 
 Fud AI is free. If it helps you, [Ko-fi](https://ko-fi.com/apoorvdarshan) and [GitHub Sponsors](https://github.com/sponsors/apoorvdarshan) keep it going. [Report a problem](https://github.com/apoorvdarshan/fud-ai/issues) · MIT License

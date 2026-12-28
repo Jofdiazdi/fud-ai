@@ -65,6 +65,12 @@ People bring their own AI. Support means Ko-fi and GitHub Sponsors links.
 ### Computer-only actions (`act(name, args)`)
 `onboard {profile, goals, units}`, `set_goals`, `set_nutrient_goal`, `log_foods {foods:[Food],meal,at,photo,source}` (full fields, more than log_meal), `edit_food`, `copy_foods {ids,date,meal}`, `move_food`, `save_meal`, `delete_saved`, `plan_food` (up to 14 days ahead), `repeat_food`, `edit_entry`, `water_presets`, `workout_*` (add/edit/remove exercise, set, note, plan, copy day), `add_exercise`, `coach_save {thread,messages}`, `coach_delete`, `export {format:"json"|"csv"|"md",from,to}`, `import {text}` (diary files of `shared/diary-files`), `backup` → one zip-less JSON file with everything except secrets, `restore`, `undo` (last change), `erase_all {confirm:"DELETE"}`, `set {key,value}` for any setting.
 
+### Home server (`fud-ai serve`, `crates/web/src/devices.rs`)
+The same routes as `fud-ai web`, at one HTTPS address, for the devices the person let in. `state` has `homeServer:true`.
+- `POST /api/pair {code,name}` → a cookie for a browser, or `{token}` when there is no `Origin` header. The phone app then sends `Authorization: Bearer <token>` with every request, and no cookie. A code works once, for 10 minutes and 10 tries. Without a token every route answers 401 with `error:"unpaired"`.
+- `GET /api/devices` → `{devices:[{id,name,added,seen}]}`; `POST /api/devices/code` → `{code,minutes}`; `POST /api/devices/remove {id}`. A device that isn't used for 90 days is forgotten.
+- `devices.json` has only hashes. It is read on every request, so the commands work while the server runs.
+
 ### Phone link (`act(name, args)` of `open_current`, owner link)
 - `link_status` → `{ diary, chosen, phone:Phone|null, phones:[Phone], isPairing, computerDiary, move:{total,food,water,weight,bodyFat,measurements,workouts,asked}|null, moving:{done,total}|null, problems, getApp:{ios,android} }`. Phone: `{id,name,inUse,connected,app,platform,saveForLater,updatedAt,waiting}`. `chosen:false` means nothing was chosen yet; `move` is what the computer's diary has that this phone didn't get, and `asked` whether the person answered already, so screens ask once.
 - `link_find` → `{found,addresses}`; `link_start {address?}` → `{code}`, shown on both screens; `link_finish` waits for Allow, then → the status with `name` and `needsChoice`.

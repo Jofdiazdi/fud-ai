@@ -3,6 +3,7 @@
 //! The server only listens on this computer, but any website open in the browser can still send
 //! requests to it. `Host` stops a site that points its own name at 127.0.0.1 (DNS rebinding),
 //! `Origin` and `Sec-Fetch-Site` stop requests from other sites, and the cookie stops the rest.
+//! A home server is the same with its own address, and the phone app sends its secret as a bearer.
 use axum::{
     extract::{Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
@@ -52,21 +53,31 @@ pub async fn check(State(app): State<App>, request: Request, next: Next) -> Resp
 fn refuse(app: &App, request: &Request) -> Option<String> {
     let headers = request.headers();
     let host = text(headers, header::HOST.as_str()).unwrap_or_default();
-    if ![
-        format!("127.0.0.1:{}", app.port),
-        format!("localhost:{}", app.port),
-    ]
-    .iter()
-    .any(|own| own == host)
-    {
+    let is_own = match &app.home {
+        Some(home) => host.eq_ignore_ascii_case(&home.host),
+        None => [
+            format!("127.0.0.1:{}", app.port),
+            format!("localhost:{}", app.port),
+        ]
+        .iter()
+        .any(|own| own == host),
+    };
+    if !is_own {
         return Some(t!("This address isn't Fud AI's."));
     }
-    let own = format!("http://{host}");
+    let own = match &app.home {
+        Some(home) => home.origin.clone(),
+        None => format!("http://{host}"),
+    };
+    // The phone app is no browser: nothing makes it send a request, and it has no cookie to misuse.
+    let is_phone_app = app.home.is_some()
+        && cookie(headers).is_none()
+        && text(headers, "sec-fetch-site").is_none();
     let reads = matches!(*request.method(), Method::GET | Method::HEAD);
     match text(headers, header::ORIGIN.as_str()) {
         Some(origin) if origin != own => return Some(t!("Other websites can't use Fud AI.")),
         // Browsers always say where a request that changes something comes from.
-        None if !reads => return Some(t!("Other websites can't use Fud AI.")),
+        None if !reads && !is_phone_app => return Some(t!("Other websites can't use Fud AI.")),
         _ => {}
     }
     let api = request.uri().path().starts_with("/api/");
@@ -79,7 +90,24 @@ fn refuse(app: &App, request: &Request) -> Option<String> {
 
 /// In front of everything private.
 pub async fn signed_in(State(app): State<App>, request: Request, next: Next) -> Response {
-    if cookie(request.headers()).is_some_and(|cookie| app.sessions.knows(cookie)) {
+    let headers = request.headers();
+    if let Some(home) = &app.home {
+        let bearer = text(headers, header::AUTHORIZATION.as_str())
+            .and_then(|value| value.strip_prefix("Bearer "));
+        if bearer
+            .or_else(|| cookie(headers))
+            .is_some_and(|token| home.devices.knows(token))
+        {
+            return next.run(request).await;
+        }
+        let message = t!("This device isn't let in yet.");
+        return (
+            StatusCode::UNAUTHORIZED,
+            axum::Json(fail("unpaired", message)),
+        )
+            .into_response();
+    }
+    if cookie(headers).is_some_and(|cookie| app.sessions.knows(cookie)) {
         return next.run(request).await;
     }
     let message = t!("Open Fud AI again with “fud-ai web” in a terminal.");

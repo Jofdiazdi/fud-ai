@@ -1,6 +1,6 @@
 // The shell: signing in with the opening link, the menu, the pages, and the sheets every page can open.
 import { html, render, useState, useEffect, useRef, api, t, emit, on, listen, route, navigate, useRoute, useAppState, useView, applyLook, setAppState, prefetch, dayText, openSheet, refresh, format, desktop, useUpdate } from "/lib.js";
-import { Icon, IconButton, Spinner, Empty, Button, Skeleton, Mascot, toast } from "/ui.js";
+import { Icon, IconButton, Spinner, Empty, Button, Field, Skeleton, Mascot, toast } from "/ui.js";
 import { Sheets, Keys } from "/sheets.js";
 
 const PAGES = {
@@ -73,6 +73,27 @@ function Shell({ state }) {
   </div>`;
 }
 
+/** What the person sees in the list of devices. */
+const deviceName = () => {
+  const agent = navigator.userAgent, find = (names) => names.find(([, part]) => part.test(agent))?.[0];
+  const browser = find([["Edge", /Edg/], ["Firefox", /Firefox/], ["Chrome", /Chrome/], ["Safari", /Safari/]]), system = find([["iPhone", /iPhone/], ["iPad", /iPad/], ["Android", /Android/], ["Windows", /Windows/], ["Mac", /Mac/], ["Linux", /Linux/]]);
+  return [browser, system].filter(Boolean).join(", ") || t("Browser");
+};
+
+function Pair() {
+  const [code, setCode] = useState(""), [busy, setBusy] = useState(false), [problem, setProblem] = useState(null);
+  const send = async (event) => {
+    event.preventDefault();
+    if (!code.trim() || busy) return;
+    setBusy(true); setProblem(null);
+    try { await api.pair(code, deviceName()); location.reload(); } catch (error) { setProblem(error.message); setBusy(false); }
+  };
+  return html`<form class="alone" onSubmit=${send}><${Mascot} name="teddy" size=${120} /><h1>${t("Let this device in")}</h1>
+    <p class="muted">${t("Run this on your server and type the code it shows:")}</p><code>fud-ai devices add</code>
+    <${Field} label=${t("Code")} placeholder="ABCD-EFGH" autocomplete="off" autocapitalize="characters" spellcheck="false" autofocus value=${code} onChange=${setCode} error=${problem} />
+    <${Button} type="submit" busy=${busy} disabled=${!code.trim()}>${t("Continue")}<//></form>`;
+}
+
 function Locked({ message }) {
   return html`<div class="alone"><${Mascot} name="teddy" size=${120} /><h1>${t("Open Fud AI again")}</h1>
     ${desktop ? html`<p class="muted">${t("Your diary didn't open. Close Fud AI and open it again.")}</p>` : html`<p class="muted">${message || t("This browser isn't let in yet. Run this in a terminal and use the link it opens:")}</p><code>fud-ai web</code>`}
@@ -82,8 +103,8 @@ function Locked({ message }) {
 function App() {
   const [locked, setLocked] = useState(false);
   const [here, setHere] = useState(true);
-  useEffect(() => { const a = on("locked", () => setLocked(true)), b = on("connection", setHere); return () => { a(); b(); }; }, []);
-  if (locked) return html`<${Locked} />`;
+  useEffect(() => { const a = on("locked", setLocked), b = on("connection", setHere); return () => { a(); b(); }; }, []);
+  if (locked) return locked === "pair" ? html`<${Pair} />` : html`<${Locked} />`;
   return html`<${Ready} />${!here && html`<div class="offline" role="status"><${Icon} name="cloudoff" size=${18} />${desktop ? t("Fud AI stopped. Close it and open it again.") : t("Fud AI stopped. Start it again with “fud-ai web”.")}</div>`}`;
 }
 
@@ -92,7 +113,7 @@ function Ready() {
   const at = useRoute();
   useEffect(() => { if (data) { setAppState(data); applyLook(data.theme); } }, [data]);
   useEffect(() => { const look = matchMedia("(prefers-color-scheme: light)"); const change = () => applyLook(data?.theme); look.addEventListener("change", change); return () => look.removeEventListener("change", change); }, [data]);
-  if (!data && error?.code === "locked") return html`<${Locked} />`;
+  if (!data && error?.code === "locked") return error.answer?.pair ? html`<${Pair} />` : html`<${Locked} />`;
   if (!data) return error ? html`<div class="alone"><${Empty} icon="warning" color="warn" title=${t("Your diary didn't open")} text=${error.message} action=${html`<${Button} kind="soft" onClick=${refresh}>${t("Try again")}<//>`} /></div>` : html`<div class="alone"><${Spinner} size=${28} label=${t("Loading")} /></div>`;
   setAppState(data);
   // The phone has the profile, so its diary never needs onboarding.

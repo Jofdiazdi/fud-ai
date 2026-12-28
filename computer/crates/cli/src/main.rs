@@ -1,6 +1,7 @@
 //! `fud-ai`: the commands, and the MCP server when an AI app starts it.
 mod args;
 mod commands;
+mod devices;
 mod food;
 mod link;
 mod quiet;
@@ -101,7 +102,7 @@ fn main() {
     let args = Args::parse();
     let is_app = matches!(
         args.command,
-        Some(Command::Web { .. } | Command::Tui | Command::DemoHere { .. })
+        Some(Command::Web { .. } | Command::Serve { .. } | Command::Tui | Command::DemoHere { .. })
     );
     match runtime(is_app) {
         Ok(runtime) => runtime.block_on(start(args)),
@@ -168,6 +169,12 @@ async fn run(args: Args) -> Done {
             )
             .await?)
         }
+        Some(Command::Serve { address, listen }) => {
+            let (diary, ai) = both(&context())?;
+            tokio::spawn(fud_assistant::keep_models_fresh(config_folder()));
+            Ok(fud_web::serve_home(diary, ai, &address, listen).await?)
+        }
+        Some(Command::Devices { action }) => devices::run(args.json, action),
         Some(Command::Tui) => {
             let (diary, ai) = both(&context())?;
             tokio::spawn(fud_assistant::keep_models_fresh(config_folder()));

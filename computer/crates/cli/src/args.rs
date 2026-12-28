@@ -34,6 +34,23 @@ pub enum Command {
         #[arg(long)]
         no_open: bool,
     },
+    /// Run a server for your own phone and computers
+    #[command(
+        after_help = "The address needs HTTPS, for example from Tailscale:\n  tailscale serve --bg 4877\n  fud-ai serve --address https://my-computer.example.ts.net"
+    )]
+    Serve {
+        /// The address your devices open, such as https://my-computer.example.ts.net
+        #[arg(long)]
+        address: String,
+        /// Where to wait for connections. In Docker: 0.0.0.0:4877
+        #[arg(long, default_value = "127.0.0.1:4877")]
+        listen: std::net::SocketAddr,
+    },
+    /// Show, add or remove the devices that may use your server
+    Devices {
+        #[command(subcommand)]
+        action: Option<Devices>,
+    },
     /// Open the app in this terminal
     Tui,
     /// Log food in your own words. Shows the estimate and asks before saving
@@ -188,6 +205,16 @@ pub enum Ai {
     List,
     /// Forget an AI and its key
     Disconnect { provider: String },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Devices {
+    /// Show the devices
+    List,
+    /// Get a code to type on a new device
+    Add,
+    /// Remove a device, by the id that the list shows
+    Remove { id: String },
 }
 
 #[derive(Debug, Subcommand)]

@@ -20,7 +20,7 @@ const HOST: &str = "127.0.0.1:4877";
 const OWN: &str = "http://127.0.0.1:4877";
 const JPEG: [u8; 4] = [0xff, 0xd8, 0xff, 0xe0];
 
-struct Fake(broadcast::Sender<()>);
+pub struct Fake(pub broadcast::Sender<()>);
 
 #[async_trait]
 impl Diary for Fake {
@@ -120,6 +120,7 @@ fn server() -> Server {
         ai: fake,
         sessions: sessions.clone(),
         port: 4877,
+        home: None,
     });
     Server {
         app,

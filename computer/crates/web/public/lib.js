@@ -58,7 +58,12 @@ async function post(path, body, options = {}) {
     throw offline();
   }
   emit("connection", true);
-  if (response.status === 401) { emit("locked", true); throw new ApiError("locked", t("This page isn't connected any more.")); }
+  if (response.status === 401) {
+    // A home server asks for a code; on this computer the link has to be opened again.
+    const pair = (await response.json().catch(() => null))?.error === "unpaired";
+    emit("locked", pair ? "pair" : true);
+    throw new ApiError("locked", t("This page isn't connected any more."), { pair });
+  }
   if (options.stream && response.ok) return response;
   let answer;
   try { answer = await response.json(); } catch { throw new ApiError("bad_answer", t("Something went wrong. Try again.")); }
@@ -77,6 +82,8 @@ export const api = {
   ai: (method, args = {}, signal) => { const answer = post("/api/ai", { method, args }, { signal }); return ["connect", "disconnect", "use"].includes(method) ? answer.then(changed) : answer; },
   /** Trades the one-time key of the opening link for a cookie. */
   session: key => post("/api/session", { key }),
+  /** Lets this browser in to a home server, with the code from “fud-ai devices add”. */
+  pair: (code, name) => post("/api/pair", { code, name }),
   /** A Blob; gives {id, url}. */
   addPhoto: blob => post("/api/photo", blob, { raw: true, type: blob.type || "image/jpeg" }),
   transcribe: (blob, language) => post(`/api/ai/transcribe${language ? `?language=${encodeURIComponent(language)}` : ""}`, blob, { raw: true, type: blob.type || "audio/webm" }),
